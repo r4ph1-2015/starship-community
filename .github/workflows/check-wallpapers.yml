@@ -1,0 +1,69 @@
+name: Check wallpapers
+
+# pull_request_target runs the checker from main, so a pull request can't change its own check.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the pull request without checking it out
+        run: git fetch --no-tags origin "+refs/pull/${{ github.event.pull_request.number }}/head"
+      - name: Install ffmpeg and ClamAV
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet
+      - name: Check files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        run: |
+          status=0
+          python3 .github/scripts/check_gallery.py "$BASE_SHA" "$HEAD_SHA" report.md || status=$?
+          if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report
+          path: report.md
+          if-no-files-found: ignore
+
+  # Separate job, so the token that can comment is never near the untrusted files.
+  comment:
+    needs: check
+    if: always() && needs.check.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: report
+      - name: Comment the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f report.md ] || echo "### The check could not finish. Please run it again." > report.md
+          gh pr comment "$PR" --body-file report.md --edit-last --create-if-none

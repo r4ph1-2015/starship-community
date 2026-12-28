@@ -1,0 +1,22 @@
+name: Test the checker
+
+on:
+  pull_request:
+    paths: [".github/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg and ClamAV
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet
+      - run: python3 -m unittest -v test_check_gallery
+        working-directory: .github/scripts
